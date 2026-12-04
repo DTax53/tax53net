@@ -21,8 +21,9 @@
     rampageSpeed: 540,     // px/s while hunting content
     wordEatTime: 0.22,     // seconds to chew one word
     blockEatTime: 0.5,     // seconds to chew an image / button / pill
-    legColor: '#141414',
-    rimColor: 'rgba(255,255,255,0.5)',   // light outline so it shows on dark AND light areas
+    neon: '#ff2a3d',                 // glow colour
+    glowRGB: '255,42,61',            // same colour, for alpha glows
+    dark: '#12060a',                 // armour colour (dark core keeps it visible on light pages)
     // Whole elements eaten in one piece (everything else is eaten word by word)
     blockSelector:
       'img, button, input, textarea, select, .skill-pill, .btn-light-outline, ' +
@@ -174,7 +175,7 @@
     for (let i = 0; i < n; i++) {
       particles.push({
         x: mx, y: my, vx: rand(-120, 120), vy: rand(-160, 20),
-        life: 0, max: rand(0.4, 0.9), size: rand(1.5, 3.2), color
+        life: 0, max: rand(0.4, 0.9), size: rand(1.5, 3.2), color: i % 2 ? CFG.neon : color
       });
     }
   }
@@ -344,42 +345,76 @@
       L.sx0 = ax; L.sy0 = ay; L.kx = j.kx; L.ky = j.ky; L.ex = j.ex; L.ey = j.ey;
     }
 
+    const pulse = 0.75 + 0.25 * Math.sin(S.time * 5);
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    for (const pass of [0, 1]) {
+
+    // legs: soft red glow -> dark armoured core -> thin neon wire on top
+    for (const pass of [0, 1, 2]) {
       for (const L of legs) {
         const w = (1 + 0.25 * L.lift) * k;
-        ctx.strokeStyle = pass ? CFG.legColor : CFG.rimColor;
-        const extra = pass ? 0 : 1.8;
-        ctx.lineWidth = 3.4 * w + extra;
+        let w1 = 3.4 * w, w2 = 2.2 * w;
+        if (pass === 0) {
+          ctx.strokeStyle = `rgba(${CFG.glowRGB},0.26)`; w1 += 4.5; w2 += 4.5;
+        } else if (pass === 1) {
+          ctx.strokeStyle = CFG.dark;
+        } else {
+          ctx.strokeStyle = CFG.neon;
+          ctx.shadowColor = CFG.neon; ctx.shadowBlur = 7;
+          w1 = w2 = (0.9 + L.lift * 0.9) * k;
+        }
+        ctx.lineWidth = w1;
         ctx.beginPath(); ctx.moveTo(L.sx0, L.sy0); ctx.lineTo(L.kx, L.ky); ctx.stroke();
-        ctx.lineWidth = 2.2 * w + extra;
+        ctx.lineWidth = w2;
         ctx.beginPath(); ctx.moveTo(L.kx, L.ky); ctx.lineTo(L.ex, L.ey); ctx.stroke();
       }
+      ctx.shadowBlur = 0;
     }
+    // glowing joints + foot tips
+    ctx.fillStyle = CFG.neon; ctx.shadowColor = CFG.neon; ctx.shadowBlur = 8;
+    for (const L of legs) {
+      ctx.beginPath(); ctx.arc(L.kx, L.ky, 1.9 * k, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(L.ex, L.ey, 1.2 * k, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.shadowBlur = 0;
 
     // body
     ctx.save();
     ctx.translate(S.x, S.y); ctx.rotate(S.ang); ctx.scale(k, k);
-    ctx.fillStyle = '#161616';
-    ctx.strokeStyle = CFG.rimColor; ctx.lineWidth = 1.2;
+    ctx.fillStyle = CFG.dark;
+    ctx.strokeStyle = CFG.neon; ctx.lineWidth = 1.4;
+    ctx.shadowColor = CFG.neon; ctx.shadowBlur = 10;
+    // abdomen
     ctx.beginPath(); ctx.ellipse(-12, 0, 13, 10, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    ctx.beginPath(); ctx.ellipse(4, 0, 9, 7, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = 'rgba(255,255,255,0.12)';
-    ctx.beginPath(); ctx.ellipse(-13, -3, 7, 3, 0, 0, Math.PI * 2); ctx.fill();
-    // eyes
-    ctx.fillStyle = '#e8e8e8';
-    [[11, 1.8], [11, -1.8], [8.6, 4], [8.6, -4]].forEach(([x, y]) => {
-      ctx.beginPath(); ctx.arc(x, y, 1.3, 0, Math.PI * 2); ctx.fill();
+    // thorax: angular armour plate
+    ctx.beginPath();
+    [[13, 0], [9, -5.5], [0, -7], [-4, -3.5], [-4, 3.5], [0, 7], [9, 5.5]]
+      .forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.shadowBlur = 0;
+    // abdomen circuitry: spine + chevrons
+    ctx.strokeStyle = `rgba(${CFG.glowRGB},${0.45 + 0.35 * pulse})`; ctx.lineWidth = 0.9;
+    ctx.beginPath(); ctx.moveTo(-24, 0); ctx.lineTo(-4, 0); ctx.stroke();
+    [[-6, 7], [-13, 7.5], [-20, 6]].forEach(([x, w]) => {
+      ctx.beginPath(); ctx.moveTo(x, -w); ctx.lineTo(x - 4, 0); ctx.lineTo(x, w); ctx.stroke();
     });
-    // fangs
+    // reactor core
+    ctx.fillStyle = CFG.neon; ctx.shadowColor = CFG.neon; ctx.shadowBlur = 14 * pulse;
+    ctx.beginPath(); ctx.arc(1, 0, 2.2, 0, Math.PI * 2); ctx.fill();
+    // eyes (brighter while chewing)
+    ctx.shadowBlur = S.eating ? 14 : 8;
+    [[11, 2, 1.5], [11, -2, 1.5], [8.6, 4.2, 1], [8.6, -4.2, 1]].forEach(([x, y, r]) => {
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+    });
+    // blade fangs
     const open = S.eating ? 0.5 + 0.5 * Math.sin(S.time * 40) : 0.1;
-    ctx.strokeStyle = '#161616'; ctx.lineWidth = 1.8; ctx.lineCap = 'round';
+    ctx.strokeStyle = CFG.neon; ctx.lineWidth = 1.8; ctx.lineCap = 'round';
     [1, -1].forEach(sd => {
       ctx.beginPath();
       ctx.moveTo(12, sd * 2);
-      ctx.lineTo(17, sd * (2.5 + open * 4));
+      ctx.lineTo(18, sd * (2.5 + open * 4));
       ctx.stroke();
     });
+    ctx.shadowBlur = 0;
     ctx.restore();
 
     // crumbs
@@ -451,9 +486,9 @@
     style.textContent = `
       .sp-ghost{position:fixed;pointer-events:none;z-index:9998;margin:0;box-sizing:border-box;white-space:nowrap;will-change:transform}
       .sp-ui{position:fixed;right:18px;bottom:18px;z-index:10000;display:flex;gap:8px;font-family:'DM Sans',system-ui,sans-serif}
-      .sp-btn{cursor:pointer;border:1px solid rgba(255,255,255,.35);background:#111;color:#fff;padding:.6rem 1rem;border-radius:999px;font:inherit;font-size:.85rem;letter-spacing:.02em;box-shadow:0 6px 20px rgba(0,0,0,.25)}
-      .sp-btn:hover{background:#222}
-      .sp-btn[aria-pressed="true"]{background:#8b1e1e;border-color:#d44}
+      .sp-btn{cursor:pointer;border:1px solid #ff2a3d;background:#0b0305;color:#ff6b78;padding:.6rem 1rem;border-radius:2px;font:inherit;font-size:.8rem;text-transform:uppercase;letter-spacing:.1em;box-shadow:0 0 12px rgba(255,42,61,.45),inset 0 0 8px rgba(255,42,61,.2)}
+      .sp-btn:hover{background:#1a070b;color:#fff}
+      .sp-btn[aria-pressed="true"]{background:#ff2a3d;color:#0b0305;box-shadow:0 0 18px rgba(255,42,61,.8)}
       .sp-btn[hidden]{display:none}`;
     document.head.appendChild(style);
 
