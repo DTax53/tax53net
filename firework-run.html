@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Firework Run</title>
+<meta name="claude:search" content="An endless top-down browser game where you collect fireworks to refill a burning time limit and avoid rigged ones. Move with arrow keys, WASD-position keys or touch drag around a night-time city, jumping onto crates and rooftops. An arcade collect-and-dodge game.">
+<style>
+:root{color-scheme:dark;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+html,body{margin:0;height:100%;overflow:hidden;background:#172447;color:#fff4dc;font-family:system-ui,sans-serif}
+#wrap{position:relative;height:100%}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+#panel{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:20px;background:rgba(14,22,48,.82)}
+#panel[hidden]{display:none}
+h1{margin:0;font-size:clamp(2rem,9vw,3.5rem)}
+p{margin:0;max-width:34ch;line-height:1.5}
+button{font:inherit;font-weight:700;padding:12px 28px;border:0;border-radius:6px;background:#ffc94a;color:#172447;cursor:pointer}
+#jump{position:absolute;right:20px;bottom:24px;width:84px;height:84px;border-radius:50%;padding:0;touch-action:none}
+button:disabled{opacity:.45;cursor:default}
+#msg{white-space:pre-line}
+button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+</style>
+</head>
+<body>
+<div id="wrap">
+<canvas id="c"></canvas>
+<button id="jump">Jump</button>
+<div id="panel">
+<h1 id="title">Firework Run</h1>
+<p id="msg">Grab fireworks across the streets and rooftops to keep the fuse burning. Rigged ones look almost the same, but their sparks flicker red. Touching one costs 6 seconds, but you can jump over it.</p>
+<p>Move with arrows or the keys in the WASD position (ZQSD on AZERTY). Space jumps one level. On touch, drag to move and use the Jump button.</p>
+<button id="go">Play solo</button>
+<button id="mpb" disabled>Multiplayer unavailable</button>
+</div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"></script>
+<script>
+const cv=document.getElementById('c'),g=cv.getContext('2d'),$=id=>document.getElementById(id);
+const MAX=30,COLORS=['#ffc94a','#4ae0c0','#7db4ff','#ff8ad8'];
+let W,H,p,items,parts,time,score,elapsed,run=false,hurt=0,shake=0,last=0,best=0,keys={},drag=null;
+try{best=+localStorage.getItem('fwbest')||0}catch(e){}
+
+function size(){const d=devicePixelRatio||1;W=cv.clientWidth;H=cv.clientHeight;cv.width=W*d;cv.height=H*d;g.setTransform(d,0,0,d,0,0)}
+addEventListener('resize',size);size();
+
+const TS=48,LH=20,R0=10,mod=(a,n)=>((a%n)+n)%n;
+let seed=1;
+function hash(x,y){let n=Math.imul(x,374761393)^Math.imul(y,668265263)^seed;n=Math.imul(n^n>>>13,1274126177);return((n^n>>>16)>>>0)/4294967296}
+// Endless city: 4x4 blocks, 3-tile lanes. Returns height in levels, or -1 for a bridge deck over a lane
+const street=(tx,ty)=>{const lx=mod(tx,7),ly=mod(ty,7);return lx<2||lx>5||ly<2||ly>5};
+function height(tx,ty){
+  const bx=Math.floor(tx/7),by=Math.floor(ty/7),lx=mod(tx,7),ly=mod(ty,7),inX=lx>1&&lx<6,inY=ly>1&&ly<6;
+  // some 2x2 groups of blocks hold one long building with an underpass
+  const gx=Math.floor(bx/2),gy=Math.floor(by/2),g2=hash(gx+501,gy-501),ox=mod(bx,2),oy=mod(by,2);
+  if(g2<.4&&!oy){ // runs east-west
+    if(inY){if(inX)return ly<5?2:1;if(ly<5&&(ox?lx<2:lx>5))return -1}
+    if(inY||inX)return 0;
+  }else if(g2>=.4&&g2<.7&&!ox){ // runs north-south
+    if(inX){if(inY)return lx<5?2:1;if(lx<5&&(oy?ly<2:ly>5))return -1}
+    if(inX||inY)return 0;
+  }
+  if(!inX||!inY)return 0;
+  const r=hash(bx,by);
+  if(r<.3)return 0;            // open square
+  if(r<.5)return 1;            // low roof
+  if(r<.78)return ly<5?2:1;    // high roof with a step row
+  return 4;                    // tower, can't be climbed
+}
+// A deck is ground to anyone below it and floor to anyone up top
+const at=(x,y,z)=>{const h=height(Math.floor(x/TS),Math.floor(y/TS));return h<0?(z>=1.9?2:0):h};
+const floorAt=(x,y,z)=>Math.max(at(x-R0,y-R0,z),at(x+R0,y-R0,z),at(x-R0,y+R0,z),at(x+R0,y+R0,z));
+const GAP=240;
+function spawn(near,self){
+  const R=Math.hypot(W,H)/2;
+  for(let i=0;i<300;i++){
+    const a=Math.random()*7,r=near?110+Math.random()*(R+i):R+40+Math.random()*(300+i*2);
+    const x=(Math.floor((p.x+Math.cos(a)*r)/TS)+.5)*TS,y=(Math.floor((p.y+Math.sin(a)*r)/TS)+.5)*TS;
+    const h=height(Math.floor(x/TS),Math.floor(y/TS));
+    if(h>2||Math.hypot(x-p.x,y-p.y)<100||items.some(f=>f!==self&&Math.hypot(x-f.x,y-f.y)<GAP))continue;
+    return{x,y,z:h<0?(Math.random()<.5?0:2):h,bad:Math.random()<Math.min(.45,.18+elapsed/500),c:COLORS[Math.random()*4|0],ph:Math.random()*9,rot:(Math.random()*20-10)*Math.PI/180};
+  }
+  return null; // no free spot right now
+}
+function jump(){if(run&&p.ground){p.vz=7.5;p.ground=false}}
+function reset(s){
+  seed=s??(Math.random()*1e9|0);bad=0;
+  p={x:24,y:24,z:0,vz:0,ground:true};parts=[];time=20;score=0;elapsed=0;hurt=0;shake=0;drag=null;keys={};
+  const n=Math.min(20,Math.max(10,W*H/40000|0));
+  items=[];
+  for(let i=0;i<n&&!match;i++){const f=spawn(true);if(f)items.push(f)}
+}
+function burst(x,y,c,n){
+  for(let i=0;i<n;i++){const a=i/n*6.283,s=60+Math.random()*160;parts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:.8,c})}
+}
+// ---- multiplayer: everyone shares a seed; presence carries position, score and what was taken
+const LEN=120,ME='#5dff7a',THEM='#ff5fd2';
+let room=null,match=null,lobby=false,results=false,bad=0,out=false,lastId=0,sent=0,taken=new Set(),mine=[],cache=new Map();
+const num=v=>Number.isFinite(v)?v:0;
+const others=()=>room?room.peers().filter(q=>!q.sameTab&&q.presence&&q.presence.mp):[];
+const rivals=()=>match?others().filter(q=>q.presence.m&&q.presence.m.id===match.id):[];
+const myScore=()=>(results&&!out?Math.floor(time):0)+score-bad;
+function panel(title,msg){$('title').textContent=title;$('msg').textContent=msg;$('panel').hidden=false}
+function startMatch(m){
+  match={id:m.id,seed:m.seed};lastId=m.id;lobby=results=out=false;
+  taken=new Set();mine=[];cache=new Map();reset(m.seed);elapsed=num(m.el);
+  match.t0=Date.now()-elapsed*1000;run=true;$('panel').hidden=true;
+}
+// One possible firework per 7x7 block, identical for every player
+function cell(cx,cy){
+  const id=cx+','+cy;
+  if(!cache.has(id)){
+    const r=k=>hash(cx*13+k*1009,cy*17-k*2003);
+    const tx=cx*7+1+(r(1)*3|0),ty=cy*7+1+(r(2)*3|0),h=height(tx,ty),x=(tx+.5)*TS,y=(ty+.5)*TS;
+    cache.set(id,h>2||Math.hypot(x-24,y-24)<100?null:{id,x,y,z:h<0?(r(3)<.5?0:2):h,bad:r(4)<.3,c:COLORS[r(5)*4|0],ph:r(6)*9,rot:(r(7)*20-10)*Math.PI/180});
+  }
+  return cache.get(id);
+}
+function sharedItems(){
+  rivals().forEach(q=>(Array.isArray(q.presence.taken)?q.presence.taken:[]).forEach(id=>taken.add(id)));
+  const C=7*TS,R=Math.hypot(W,H)/2+100;
+  items=[];
+  for(let cx=Math.floor((p.x-R)/C);cx<=Math.floor((p.x+R)/C);cx++)
+    for(let cy=Math.floor((p.y-R)/C);cy<=Math.floor((p.y+R)/C);cy++){const f=cell(cx,cy);if(f&&!taken.has(f.id))items.push(f)}
+}
+function standings(){
+  const list=[['You (green)',myScore(),results]].concat(rivals().map((q,i)=>['Player '+(i+2),num(q.presence.score),q.presence.done]));
+  return list.sort((a,b)=>b[1]-a[1]).map(([n,v,d])=>`${n}: ${v}${d?'':' (still playing)'}`).join('\n');
+}
+function net(){
+  if(!room)return;
+  if(lobby){
+    const m=others().map(q=>q.presence).find(o=>!o.done&&o.m&&o.m.id>lastId&&num(o.m.el)<10);
+    if(m)startMatch(m.m);
+    else $('msg').textContent=`${others().length+1} in the lobby. When anyone starts, everyone here joins.\nScore = seconds left on your fuse + fireworks collected − rigged ones hit.`;
+  }
+  if(results)$('msg').textContent=standings();
+  if(!lobby&&!match)return;
+  room.presence({mp:true,m:match?{id:match.id,seed:match.seed,el:elapsed}:null,x:p?p.x:0,y:p?p.y:0,z:p?p.z:0,score:match?myScore():0,done:results,taken:mine}).catch(()=>{});
+}
+function end(){
+  run=false;
+  if(match){
+    out=time<=0;results=true;
+    panel(out?'Fuse burnt out':'Time’s up','');
+    $('go').textContent='Play solo';$('mpb').textContent='Back to lobby';
+    return;
+  }
+  if(score>best){best=score;try{localStorage.setItem('fwbest',best)}catch(e){}}
+  $('go').textContent='Play solo again';
+  setTimeout(()=>panel('Fuse burnt out',`You collected ${score} fireworks and lasted ${Math.floor(elapsed)} seconds. Best: ${best}.`),400);
+}
+$('go').onclick=()=>{
+  if(room&&(match||lobby))room.presence({mp:null,m:null,taken:null}).catch(()=>{});
+  match=null;lobby=results=false;reset();run=true;$('panel').hidden=true;$('go').blur();
+  if(room)$('mpb').textContent='Multiplayer';
+};
+$('mpb').onclick=()=>{
+  if(lobby){
+    startMatch({id:Date.now(),seed:Math.random()*1e9|0,el:0});
+  }else{
+    match=null;results=false;lobby=true;panel('Lobby','');
+    $('mpb').textContent='Start 2-minute match';$('go').textContent='Play solo';
+  }
+  $('mpb').blur();
+};
+// Supabase Realtime broadcast: nothing is stored, the publishable key is meant to be public
+(function connect(){
+  if(!window.supabase)return;
+  const db=window.supabase.createClient('https://hjrhhkosgdgcjtqyjnaf.supabase.co','sb_publishable_DuUtswCbyh-oxnQ7HJsk9Q_hMz8-HCh');
+  const ch=db.channel('firework-run'),id=Math.random().toString(36).slice(2),peers=new Map();
+  let mine={},live=false,last=0;
+  ch.on('broadcast',{event:'state'},({payload:m})=>{
+    if(!m||typeof m.id!=='string'||!m.s)return;
+    const q=peers.get(m.id)||{};q.presence=m.s;q.seen=performance.now();peers.set(m.id,q);
+  });
+  const send=()=>ch.send({type:'broadcast',event:'state',payload:{id,s:mine}});
+  const adapter={
+    peers(){for(const[k,q]of peers)if(performance.now()-q.seen>8000||!q.presence.mp)peers.delete(k);return[...peers.values()]},
+    presence(patch){
+      Object.assign(mine,patch);
+      // 4 updates a second in a match, 1 while waiting, to stay under the free message limit
+      const now=performance.now(),gap=mine.m&&!mine.done?250:1000;
+      if(live&&(patch.mp===null||now-last>=gap)){last=now;send()}
+      return Promise.resolve();
+    }
+  };
+  ch.subscribe(status=>{
+    live=status==='SUBSCRIBED';
+    if(live){room=adapter;$('mpb').disabled=false;if(!match&&!lobby)$('mpb').textContent='Multiplayer'}
+  });
+})();
+
+// e.code is the physical key position, so any keyboard layout works
+addEventListener('keydown',e=>{if(!run)return;keys[e.code]=1;if(e.code.startsWith('Arrow')||e.code==='Space')e.preventDefault();if(e.code==='Space'&&!e.repeat)jump()});
+addEventListener('keyup',e=>keys[e.code]=0);
+$('jump').onpointerdown=e=>{e.preventDefault();jump()};
+addEventListener('blur',()=>{keys={};drag=null});
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY,dx:0,dy:0}};
+cv.onpointermove=e=>{if(drag){drag.dx=e.clientX-drag.x;drag.dy=e.clientY-drag.y}};
+cv.onpointerup=cv.onpointercancel=()=>drag=null;
+
+function update(dt){
+  if(match)elapsed=(Date.now()-match.t0)/1000;else elapsed+=dt;
+  time-=dt*(1+Math.min(.8,elapsed/225));
+  hurt=Math.max(0,hurt-dt);
+  let dx=(keys.KeyD||keys.ArrowRight||0)-(keys.KeyA||keys.ArrowLeft||0);
+  let dy=(keys.KeyS||keys.ArrowDown||0)-(keys.KeyW||keys.ArrowUp||0);
+  if(drag){dx=drag.dx/40;dy=drag.dy/40}
+  const m=Math.max(1,Math.hypot(dx,dy));
+  const nx=p.x+dx/m*210*dt,ny=p.y+dy/m*210*dt;
+  if(floorAt(nx,p.y,p.z)<=p.z+.1)p.x=nx;
+  if(floorAt(p.x,ny,p.z)<=p.z+.1)p.y=ny;
+  p.vz-=20*dt;p.z+=p.vz*dt;
+  const fl=floorAt(p.x,p.y,p.z);
+  p.ground=p.z<=fl;
+  if(p.ground){p.z=fl;p.vz=0}
+  if(match)sharedItems();
+  const far=Math.hypot(W,H)/2+450;
+  items.forEach((f,i)=>{
+    const d=Math.hypot(f.x-p.x,f.y-p.y);
+    if(d<26&&Math.abs(p.z-f.z)<.5){
+      if(f.bad){
+        if(hurt)return;
+        time-=6;hurt=1;bad++;shake=.4;burst(f.x,f.y-f.z*LH,'#ff4d4d',30);
+      }else{
+        score++;time=Math.min(MAX,time+Math.max(1.2,3-elapsed/100));burst(f.x,f.y-f.z*LH,f.c,18);
+      }
+      if(match){taken.add(f.id);mine=mine.concat(f.id).slice(-80)}else items[i]=spawn(false,f)||f;
+    }else if(!match&&d>far)items[i]=spawn(false,f)||f;
+  });
+  if(time<=0||(match&&elapsed>=LEN)){time=Math.max(0,time);end()}
+}
+function rocket(f,x,y,t){
+  g.save();g.translate(x,y);
+  g.rotate(f.rot);
+  g.fillStyle=f.c;g.fillRect(-6,-10,12,22);
+  g.beginPath();g.moveTo(-8,-10);g.lineTo(0,-22);g.lineTo(8,-10);g.fill();
+  g.fillStyle='#fff4dc';g.fillRect(-6,-3,12,4);
+  g.fillRect(-1,12,2,8);
+  const on=!f.bad||Math.sin(t*23+f.ph)+Math.sin(t*9)>-.3;
+  if(on){g.fillStyle=f.bad&&Math.sin(t*7+f.ph)>0?'#ff4d4d':'#ffe9a0';g.beginPath();g.arc(0,21,3+Math.sin(t*12+f.ph),0,7);g.fill()}
+  // warning glow: full for 30 s, then fades out by 2 minutes
+  const help=Math.max(0,Math.min(1,(120-elapsed)/90));
+  if(f.bad&&help&&Math.sin(t*7+f.ph)>0){
+    g.fillStyle='#ff3030';
+    g.globalAlpha=.4*help;g.beginPath();g.arc(0,21,8+10*help,0,7);g.fill();
+    g.globalAlpha=help;g.beginPath();g.arc(0,21,3+4*help,0,7);g.fill();
+    g.globalAlpha=1;
+  }
+  g.restore();
+}
+function player(x,y,col=match?ME:'#fff4dc'){
+  g.fillStyle=col;g.beginPath();g.arc(x,y,12,0,7);g.fill();
+  g.fillStyle='#172447';g.beginPath();g.arc(x,y,5,0,7);g.fill();
+}
+// Is a roof or bridge drawn over this firework?
+function hidden(f){
+  const tx=Math.floor(f.x/TS),ty=Math.floor(f.y/TS);
+  if(f.z<1.9&&height(tx,ty)<0)return true;
+  for(let k=1;k<=4;k++){
+    let h=height(tx,ty+k);if(h<0)h=2;
+    if(h>0&&(k-.5)*TS<22+(h-f.z)*LH)return true;
+  }
+  return false;
+}
+function minimap(){
+  const n=42,c=Math.min(3,W*.3/n),s=n*c,x0=W-s-12,y0=64,ox=Math.floor(p.x/TS)-n/2,oy=Math.floor(p.y/TS)-n/2;
+  g.fillStyle='#0e1630';g.fillRect(x0-3,y0-3,s+6,s+6);
+  for(let i=0;i<n;i++)for(let j=0;j<n;j++){
+    const h=height(ox+i,oy+j);
+    if(h){g.fillStyle=h<0?'#8fa0d8':['','#8a6a45','#4d5f9e','','#6b5291'][h];g.fillRect(x0+i*c,y0+j*c,c+.5,c+.5)}
+  }
+  rivals().forEach(q=>{
+    const i=num(q.presence.x)/TS-ox,j=num(q.presence.y)/TS-oy; // far players sit on the edge
+    g.fillStyle=THEM;g.beginPath();g.arc(x0+Math.max(0,Math.min(n,i))*c,y0+Math.max(0,Math.min(n,j))*c,3.5,0,7);g.fill();
+  });
+  g.fillStyle=match?ME:'#fff';g.beginPath();g.arc(x0+s/2,y0+s/2,3.5,0,7);g.fill();
+}
+function draw(t,dt){
+  g.fillStyle='#172447';g.fillRect(0,0,W,H);
+  if(!p)return;
+  g.save();
+  if(shake>0){shake-=dt;g.translate((Math.random()-.5)*12,(Math.random()-.5)*12)}
+  const cx=W/2-p.x,cy=H/2-p.y+p.z*LH;
+  const low={},high={},row=y=>Math.floor((y+R0)/TS);
+  const add=(y,z,d)=>((z>=1.9?high:low)[row(y)]||=[]).push(d);
+  items.forEach(f=>add(f.y,f.z,()=>rocket(f,f.x+cx,f.y+cy-f.z*LH,t)));
+  add(p.y,p.z,()=>{
+    g.fillStyle='#0006';g.beginPath();g.ellipse(p.x+cx,p.y+cy-floorAt(p.x,p.y,p.z)*LH+8,11,5,0,0,7);g.fill();
+    if(!(hurt&&Math.floor(t*12)%2))player(p.x+cx,p.y+cy-p.z*LH);
+  });
+  rivals().forEach(q=>{const o=q.presence,z=num(o.z);
+    if(q.sx===undefined||Math.hypot(num(o.x)-q.sx,num(o.y)-q.sy)>300){q.sx=num(o.x);q.sy=num(o.y)}
+    q.sx+=(num(o.x)-q.sx)*.2;q.sy+=(num(o.y)-q.sy)*.2;const x=q.sx,y=q.sy;if(!o.done)add(y,z,()=>player(x+cx,y+cy-z*LH,THEM))});
+  const under=p.z<1.9&&height(Math.floor(p.x/TS),Math.floor(p.y/TS))<0;
+  const slab=(x,y,h,face)=>{
+    g.fillStyle=['','#8a6a45','#4d5f9e','','#6b5291'][h];g.fillRect(x,y,TS+1,TS+1);
+    g.fillStyle='#0f1938';g.fillRect(x,y+TS,TS+1,face);
+  };
+  // draw back to front so tall buildings cover what's behind them
+  for(let ty=Math.floor(-cy/TS)-1;ty<=Math.floor((H-cy)/TS)+3;ty++){
+    const decks=[];
+    for(let tx=Math.floor(-cx/TS);tx<=Math.floor((W-cx)/TS);tx++){
+      const h=height(tx,ty),x=tx*TS+cx,y=ty*TS+cy;
+      if(h>0){slab(x,y-h*LH,h,h*LH);g.fillStyle='#fff3';g.fillRect(x,y-h*LH,TS,2)}
+      else{g.fillStyle=h<0?'#0e1630':street(tx,ty)?'#172447':'#223360';g.fillRect(x,y,TS+1,TS+1)}
+      if(h<0)decks.push([x,y-2*LH]);
+    }
+    (low[ty]||[]).forEach(d=>d());
+    g.globalAlpha=under?.4:1;decks.forEach(([x,y])=>slab(x,y,2,10));g.globalAlpha=1;
+    (high[ty]||[]).forEach(d=>d());
+  }
+  // redraw covered fireworks on top, ringed, so they can always be judged
+  items.forEach(f=>{
+    if(!hidden(f))return;
+    const x=f.x+cx,y=f.y+cy-f.z*LH;
+    g.fillStyle='#0e1630cc';g.beginPath();g.arc(x,y,27,0,7);g.fill();
+    g.strokeStyle='#fff';g.lineWidth=2;g.setLineDash([5,4]);g.stroke();g.setLineDash([]);
+    rocket(f,x,y,t);
+  });
+  parts=parts.filter(q=>(q.life-=dt)>0);
+  parts.forEach(q=>{q.x+=q.vx*dt;q.y+=q.vy*dt;g.globalAlpha=q.life/.8;g.fillStyle=q.c;g.fillRect(q.x+cx,q.y+cy,4,4)});
+  g.globalAlpha=1;
+  g.globalAlpha=.3;player(W/2,H/2);g.globalAlpha=1;
+  g.restore();
+  minimap();
+  const bw=Math.min(420,W-32),bx=(W-bw)/2;
+  g.fillStyle='#0e1630';g.fillRect(bx,16,bw,14);
+  g.fillStyle=time<6?'#ff4d4d':'#ffc94a';g.fillRect(bx,16,bw*time/MAX,14);
+  g.fillStyle='#fff4dc';g.font='bold 16px system-ui';
+  g.textAlign='left';g.fillText(match?'Score '+(score-bad):'Collected '+score,bx,52);
+  if(match){const l=Math.max(0,Math.ceil(LEN-elapsed));g.textAlign='center';g.fillText((l/60|0)+':'+String(l%60).padStart(2,'0'),bx+bw/2,52)}
+  g.textAlign='right';g.fillText(time.toFixed(1)+' s',bx+bw,52);
+}
+function loop(ms){
+  const dt=Math.min(.05,(ms-last)/1000);last=ms;
+  if(run)update(dt);
+  draw(ms/1000,dt);
+  if(ms-sent>100){sent=ms;net()}
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
