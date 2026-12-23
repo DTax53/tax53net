@@ -18,6 +18,13 @@ button{font:inherit;font-weight:700;padding:12px 28px;border:0;border-radius:6px
 #jump{position:absolute;right:20px;bottom:24px;width:84px;height:84px;border-radius:50%;padding:0;touch-action:none}
 button:disabled{opacity:.45;cursor:default}
 #msg{white-space:pre-line}
+#board{list-style:none;margin:0;padding:0;width:min(340px,100%);max-height:40vh;overflow:auto}
+#board[hidden]{display:none}
+#board li{display:flex;gap:12px;padding:8px 14px;margin:4px 0;border-radius:6px;background:#223360;text-align:left}
+#board li span:nth-child(2){flex:1}
+#board li.me{outline:2px solid #5dff7a}
+#board li.first{background:#ffc94a;color:#172447;font-weight:700}
+#name{font:inherit;text-align:center;padding:10px;width:min(260px,100%);border:2px solid #4d5f9e;border-radius:6px;background:#0e1630;color:#fff4dc}
 button:focus-visible{outline:3px solid #fff;outline-offset:3px}
 </style>
 </head>
@@ -27,8 +34,10 @@ button:focus-visible{outline:3px solid #fff;outline-offset:3px}
 <button id="jump">Jump</button>
 <div id="panel">
 <h1 id="title">Firework Run</h1>
+<ol id="board" hidden></ol>
 <p id="msg">Grab fireworks across the streets and rooftops to keep the fuse burning. Rigged ones look almost the same, but their sparks flicker red. Touching one costs 6 seconds, but you can jump over it.</p>
 <p>Move with arrows or the keys in the WASD position (ZQSD on AZERTY). Space jumps one level. On touch, drag to move and use the Jump button.</p>
+<input id="name" maxlength="16" placeholder="Your name (optional)" aria-label="Your name" autocomplete="off">
 <button id="go">Play solo</button>
 <button id="mpb" disabled>Multiplayer unavailable</button>
 </div>
@@ -81,7 +90,7 @@ function spawn(near,self){
   }
   return null; // no free spot right now
 }
-function jump(){if(run&&p.ground){p.vz=7.5;p.ground=false}}
+function jump(){if(run&&match&&out){nextWatch();return}if(run&&p.ground){p.vz=7.5;p.ground=false}}
 function reset(s){
   seed=s??(Math.random()*1e9|0);bad=0;
   p={x:24,y:24,z:0,vz:0,ground:true};parts=[];time=20;score=0;elapsed=0;hurt=0;shake=0;drag=null;keys={};
@@ -99,9 +108,9 @@ const num=v=>Number.isFinite(v)?v:0;
 const others=()=>room?room.peers().filter(q=>!q.sameTab&&q.presence&&q.presence.mp):[];
 const rivals=()=>match?others().filter(q=>q.presence.m&&q.presence.m.id===match.id):[];
 const myScore=()=>(results&&!out?Math.floor(time):0)+score-bad;
-function panel(title,msg){$('title').textContent=title;$('msg').textContent=msg;$('panel').hidden=false}
+function panel(title,msg){$('board').hidden=true;$('title').textContent=title;$('msg').textContent=msg;$('panel').hidden=false}
 function startMatch(m){
-  match={id:m.id,seed:m.seed};lastId=m.id;lobby=results=out=false;
+  match={id:m.id,seed:m.seed};lastId=m.id;lobby=results=out=false;board=new Map();watch=0;$('jump').textContent='Jump';
   taken=new Set();mine=[];cache=new Map();reset(m.seed);elapsed=num(m.el);
   match.t0=Date.now()-elapsed*1000;run=true;$('panel').hidden=true;
 }
@@ -122,9 +131,35 @@ function sharedItems(){
   for(let cx=Math.floor((p.x-R)/C);cx<=Math.floor((p.x+R)/C);cx++)
     for(let cy=Math.floor((p.y-R)/C);cy<=Math.floor((p.y+R)/C);cy++){const f=cell(cx,cy);if(f&&!taken.has(f.id))items.push(f)}
 }
-function standings(){
-  const list=[['You (green)',myScore(),results]].concat(rivals().map((q,i)=>['Player '+(i+2),num(q.presence.score),q.presence.done]));
-  return list.sort((a,b)=>b[1]-a[1]).map(([n,v,d])=>`${n}: ${v}${d?'':' (still playing)'}`).join('\n');
+const TAG=100+(Math.random()*900|0);
+let board=new Map(),watch=0;
+const pick=a=>a[Math.random()*a.length|0];
+const RANDOM=pick(['Swift','Lucky','Bright','Sneaky','Jolly','Cosmic'])+pick(['Rocket','Spark','Comet','Fuse','Ember','Flare'])+(10+Math.random()*90|0);
+const clean=v=>typeof v==='string'?v.trim().slice(0,16):'';
+const myName=()=>clean($('name').value)||RANDOM;
+try{$('name').value=clean(localStorage.getItem('fwname'))}catch(e){}
+$('name').oninput=()=>{try{localStorage.setItem('fwname',clean($('name').value))}catch(e){}};
+const alive=()=>rivals().filter(q=>!q.presence.done);
+function ranking(){
+  rivals().forEach(q=>{const o=q.presence,t=num(o.tag);board.set(t,{name:clean(o.name)||'Player '+t,score:num(o.score),out:o.done})});
+  return[...board.values(),{name:myName()+' (you)',score:myScore(),out:out||results,me:true}].sort((a,b)=>b.score-a.score);
+}
+function leaderboard(){
+  const list=ranking();
+  $('board').replaceChildren(...list.map(r=>{
+    const li=document.createElement('li'),rank=1+list.filter(o=>o.score>r.score).length;
+    li.className=(rank===1?'first ':'')+(r.me?'me':'');
+    for(const v of[['🥇','🥈','🥉'][rank-1]||rank+'.',r.name,r.score]){const c=document.createElement('span');c.textContent=v;li.append(c)}
+    return li;
+  }));
+  $('board').hidden=false;
+}
+function nextWatch(){const a=alive();if(a.length)watch=num(a[(a.findIndex(q=>num(q.presence.tag)===watch)+1)%a.length].presence.tag)}
+// Once out, the camera rides along with a player who is still in
+function follow(){
+  let q=alive().find(q=>num(q.presence.tag)===watch);
+  if(!q){nextWatch();q=alive().find(q=>num(q.presence.tag)===watch)}
+  if(q){const o=q.presence;p.x=num(q.sx??o.x);p.y=num(q.sy??o.y);p.z=num(o.z)}
 }
 function net(){
   if(!room)return;
@@ -133,25 +168,28 @@ function net(){
     if(m)startMatch(m.m);
     else $('msg').textContent=`${others().length+1} in the lobby. When anyone starts, everyone here joins.\nScore = seconds left on your fuse + fireworks collected − rigged ones hit.`;
   }
-  if(results)$('msg').textContent=standings();
+  if(results){leaderboard();$('msg').textContent=alive().length?'Waiting for final scores…':''}
   if(!lobby&&!match)return;
-  room.presence({mp:true,m:match?{id:match.id,seed:match.seed,el:elapsed}:null,x:p?p.x:0,y:p?p.y:0,z:p?p.z:0,score:match?myScore():0,done:results,taken:mine}).catch(()=>{});
+  room.presence({mp:true,m:match?{id:match.id,seed:match.seed,el:elapsed}:null,x:p?p.x:0,y:p?p.y:0,z:p?p.z:0,score:match?myScore():0,tag:TAG,name:myName(),done:results||out,taken:mine}).catch(()=>{});
 }
 function end(){
-  run=false;
   if(match){
-    out=time<=0;results=true;
-    panel(out?'Fuse burnt out':'Time’s up','');
+    if(time<=0)out=true;
+    // out early: spectate until everyone is out or the clock ends
+    if(out&&elapsed<LEN&&alive().length){$('jump').textContent='Next';return}
+    run=false;results=true;$('jump').textContent='Jump';
+    panel('Round over','');leaderboard();
     $('go').textContent='Play solo';$('mpb').textContent='Back to lobby';
     return;
   }
+  run=false;
   if(score>best){best=score;try{localStorage.setItem('fwbest',best)}catch(e){}}
   $('go').textContent='Play solo again';
   setTimeout(()=>panel('Fuse burnt out',`You collected ${score} fireworks and lasted ${Math.floor(elapsed)} seconds. Best: ${best}.`),400);
 }
 $('go').onclick=()=>{
   if(room&&(match||lobby))room.presence({mp:null,m:null,taken:null}).catch(()=>{});
-  match=null;lobby=results=false;reset();run=true;$('panel').hidden=true;$('go').blur();
+  match=null;lobby=results=out=false;$('jump').textContent='Jump';reset();run=true;$('panel').hidden=true;$('go').blur();
   if(room)$('mpb').textContent='Multiplayer';
 };
 $('mpb').onclick=()=>{
@@ -201,6 +239,7 @@ cv.onpointerup=cv.onpointercancel=()=>drag=null;
 
 function update(dt){
   if(match)elapsed=(Date.now()-match.t0)/1000;else elapsed+=dt;
+  if(match&&out){follow();sharedItems();end();return}
   time-=dt*(1+Math.min(.8,elapsed/225));
   hurt=Math.max(0,hurt-dt);
   let dx=(keys.KeyD||keys.ArrowRight||0)-(keys.KeyA||keys.ArrowLeft||0);
@@ -274,7 +313,17 @@ function minimap(){
     const i=num(q.presence.x)/TS-ox,j=num(q.presence.y)/TS-oy; // far players sit on the edge
     g.fillStyle=THEM;g.beginPath();g.arc(x0+Math.max(0,Math.min(n,i))*c,y0+Math.max(0,Math.min(n,j))*c,3.5,0,7);g.fill();
   });
-  g.fillStyle=match?ME:'#fff';g.beginPath();g.arc(x0+s/2,y0+s/2,3.5,0,7);g.fill();
+  if(!(match&&out)){g.fillStyle=match?ME:'#fff';g.beginPath();g.arc(x0+s/2,y0+s/2,3.5,0,7);g.fill()}
+  if(!match)return;
+  // live ranking under the minimap
+  const list=ranking().slice(0,6),w=Math.max(s,180),lx=W-12-w,ly=y0+s+10;
+  g.fillStyle='#0e1630cc';g.fillRect(lx-3,ly,w+6,list.length*18+6);
+  g.font='13px system-ui';
+  list.forEach((r,i)=>{
+    g.fillStyle=r.me?ME:r.out?'#8a93b0':THEM;
+    g.textAlign='left';g.fillText(`${i+1}. ${r.name}${r.out?' (out)':''}`,lx+2,ly+17+i*18);
+    g.textAlign='right';g.fillText(r.score,lx+w-2,ly+17+i*18);
+  });
 }
 function draw(t,dt){
   g.fillStyle='#172447';g.fillRect(0,0,W,H);
@@ -285,7 +334,7 @@ function draw(t,dt){
   const low={},high={},row=y=>Math.floor((y+R0)/TS);
   const add=(y,z,d)=>((z>=1.9?high:low)[row(y)]||=[]).push(d);
   items.forEach(f=>add(f.y,f.z,()=>rocket(f,f.x+cx,f.y+cy-f.z*LH,t)));
-  add(p.y,p.z,()=>{
+  if(!(match&&out))add(p.y,p.z,()=>{
     g.fillStyle='#0006';g.beginPath();g.ellipse(p.x+cx,p.y+cy-floorAt(p.x,p.y,p.z)*LH+8,11,5,0,0,7);g.fill();
     if(!(hurt&&Math.floor(t*12)%2))player(p.x+cx,p.y+cy-p.z*LH);
   });
@@ -321,9 +370,10 @@ function draw(t,dt){
   parts=parts.filter(q=>(q.life-=dt)>0);
   parts.forEach(q=>{q.x+=q.vx*dt;q.y+=q.vy*dt;g.globalAlpha=q.life/.8;g.fillStyle=q.c;g.fillRect(q.x+cx,q.y+cy,4,4)});
   g.globalAlpha=1;
-  g.globalAlpha=.3;player(W/2,H/2);g.globalAlpha=1;
+  if(!(match&&out)){g.globalAlpha=.3;player(W/2,H/2);g.globalAlpha=1}
   g.restore();
   minimap();
+  if(match&&out&&run){g.fillStyle='#fff4dc';g.font='bold 16px system-ui';g.textAlign='left';g.fillText('You’re out. Watching '+(board.get(watch)?.name||'another player'),16,H-24)}
   const bw=Math.min(420,W-32),bx=(W-bw)/2;
   g.fillStyle='#0e1630';g.fillRect(bx,16,bw,14);
   g.fillStyle=time<6?'#ff4d4d':'#ffc94a';g.fillRect(bx,16,bw*time/MAX,14);
