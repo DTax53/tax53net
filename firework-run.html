@@ -35,7 +35,7 @@ button:focus-visible{outline:3px solid #fff;outline-offset:3px}
 <div id="panel">
 <h1 id="title">Firework Run</h1>
 <ol id="board" hidden></ol>
-<p id="msg">Grab fireworks across the streets and rooftops to keep the fuse burning. Rigged ones look almost the same, but their sparks flicker red. Touching one costs 6 seconds, but you can jump over it.</p>
+<p id="msg">Grab fireworks across the streets and rooftops to keep the fuse burning. Rigged ones look almost the same, but their sparks flicker red. Touching one costs 6 seconds, but you can jump over it. Green clocks add 20 seconds.</p>
 <p>Move with arrows or the keys in the WASD position (ZQSD on AZERTY). Space jumps one level. On touch, drag to move and use the Jump button.</p>
 <input id="name" maxlength="16" placeholder="Your name (optional)" aria-label="Your name" autocomplete="off">
 <button id="go">Play solo</button>
@@ -45,7 +45,7 @@ button:focus-visible{outline:3px solid #fff;outline-offset:3px}
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"></script>
 <script>
 const cv=document.getElementById('c'),g=cv.getContext('2d'),$=id=>document.getElementById(id);
-const MAX=30,COLORS=['#ffc94a','#4ae0c0','#7db4ff','#ff8ad8'];
+const MAX=90,COLORS=['#ffc94a','#4ae0c0','#7db4ff','#ff8ad8'];
 let W,H,p,items,parts,time,score,elapsed,run=false,hurt=0,shake=0,last=0,best=0,keys={},drag=null;
 try{best=+localStorage.getItem('fwbest')||0}catch(e){}
 
@@ -86,14 +86,15 @@ function spawn(near,self){
     const x=(Math.floor((p.x+Math.cos(a)*r)/TS)+.5)*TS,y=(Math.floor((p.y+Math.sin(a)*r)/TS)+.5)*TS;
     const h=height(Math.floor(x/TS),Math.floor(y/TS));
     if(h>2||Math.hypot(x-p.x,y-p.y)<100||items.some(f=>f!==self&&Math.hypot(x-f.x,y-f.y)<GAP))continue;
-    return{x,y,z:h<0?(Math.random()<.5?0:2):h,bad:Math.random()<Math.min(.45,.18+elapsed/500),c:COLORS[Math.random()*4|0],ph:Math.random()*9,rot:(Math.random()*20-10)*Math.PI/180};
+    const clock=Math.random()<.1;
+    return{x,y,clock,z:h<0?(Math.random()<.5?0:2):h,bad:!clock&&Math.random()<Math.min(.45,.18+elapsed/500),c:COLORS[Math.random()*4|0],ph:Math.random()*9,rot:(Math.random()*20-10)*Math.PI/180};
   }
   return null; // no free spot right now
 }
 function jump(){if(run&&match&&out){nextWatch();return}if(run&&p.ground){p.vz=7.5;p.ground=false}}
 function reset(s){
   seed=s??(Math.random()*1e9|0);bad=0;
-  p={x:24,y:24,z:0,vz:0,ground:true};parts=[];time=20;score=0;elapsed=0;hurt=0;shake=0;drag=null;keys={};
+  p={x:24,y:24,z:0,vz:0,ground:true};parts=[];time=60;score=0;elapsed=0;hurt=0;shake=0;drag=null;keys={};
   const n=Math.min(20,Math.max(10,W*H/40000|0));
   items=[];
   for(let i=0;i<n&&!match;i++){const f=spawn(true);if(f)items.push(f)}
@@ -102,7 +103,7 @@ function burst(x,y,c,n){
   for(let i=0;i<n;i++){const a=i/n*6.283,s=60+Math.random()*160;parts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:.8,c})}
 }
 // ---- multiplayer: everyone shares a seed; presence carries position, score and what was taken
-const LEN=120,ME='#5dff7a',THEM='#ff5fd2';
+const LEN=240,ME='#5dff7a',THEM='#ff5fd2';
 let room=null,match=null,lobby=false,results=false,bad=0,out=false,lastId=0,sent=0,taken=new Set(),mine=[],cache=new Map();
 const num=v=>Number.isFinite(v)?v:0;
 const others=()=>room?room.peers().filter(q=>!q.sameTab&&q.presence&&q.presence.mp):[];
@@ -120,7 +121,7 @@ function cell(cx,cy){
   if(!cache.has(id)){
     const r=k=>hash(cx*13+k*1009,cy*17-k*2003);
     const tx=cx*7+1+(r(1)*3|0),ty=cy*7+1+(r(2)*3|0),h=height(tx,ty),x=(tx+.5)*TS,y=(ty+.5)*TS;
-    cache.set(id,h>2||Math.hypot(x-24,y-24)<100?null:{id,x,y,z:h<0?(r(3)<.5?0:2):h,bad:r(4)<.3,c:COLORS[r(5)*4|0],ph:r(6)*9,rot:(r(7)*20-10)*Math.PI/180});
+    cache.set(id,h>2||Math.hypot(x-24,y-24)<100?null:{id,x,y,z:h<0?(r(3)<.5?0:2):h,clock:r(8)<.1,bad:r(8)>=.1&&r(4)<.3,c:COLORS[r(5)*4|0],ph:r(6)*9,rot:(r(7)*20-10)*Math.PI/180});
   }
   return cache.get(id);
 }
@@ -197,7 +198,7 @@ $('mpb').onclick=()=>{
     startMatch({id:Date.now(),seed:Math.random()*1e9|0,el:0});
   }else{
     match=null;results=false;lobby=true;panel('Lobby','');
-    $('mpb').textContent='Start 2-minute match';$('go').textContent='Play solo';
+    $('mpb').textContent='Start 4-minute match';$('go').textContent='Play solo';
   }
   $('mpb').blur();
 };
@@ -258,11 +259,13 @@ function update(dt){
   items.forEach((f,i)=>{
     const d=Math.hypot(f.x-p.x,f.y-p.y);
     if(d<26&&Math.abs(p.z-f.z)<.5){
-      if(f.bad){
+      if(f.clock){
+        time=Math.min(MAX,time+20);burst(f.x,f.y-f.z*LH,'#6dff9e',24);
+      }else if(f.bad){
         if(hurt)return;
         time-=6;hurt=1;bad++;shake=.4;burst(f.x,f.y-f.z*LH,'#ff4d4d',30);
       }else{
-        score++;time=Math.min(MAX,time+Math.max(1.2,3-elapsed/100));burst(f.x,f.y-f.z*LH,f.c,18);
+        score++;time=Math.min(MAX,time+Math.max(2.5,5-elapsed/100));burst(f.x,f.y-f.z*LH,f.c,18);
       }
       if(match){taken.add(f.id);mine=mine.concat(f.id).slice(-80)}else items[i]=spawn(false,f)||f;
     }else if(!match&&d>far)items[i]=spawn(false,f)||f;
@@ -271,6 +274,12 @@ function update(dt){
 }
 function rocket(f,x,y,t){
   g.save();g.translate(x,y);
+  if(f.clock){ // extra-time pickup
+    g.fillStyle='#6dff9e';g.beginPath();g.arc(0,0,15,0,7);g.fill();
+    g.strokeStyle='#0e1630';g.lineWidth=3;g.beginPath();g.moveTo(0,-9);g.lineTo(0,0);g.lineTo(7,3);g.stroke();
+    g.fillStyle='#fff';g.font='bold 12px system-ui';g.textAlign='center';g.fillText('+20',0,29);
+    g.restore();return;
+  }
   g.rotate(f.rot);
   g.fillStyle=f.c;g.fillRect(-6,-10,12,22);
   g.beginPath();g.moveTo(-8,-10);g.lineTo(0,-22);g.lineTo(8,-10);g.fill();
@@ -376,7 +385,7 @@ function draw(t,dt){
   if(match&&out&&run){g.fillStyle='#fff4dc';g.font='bold 16px system-ui';g.textAlign='left';g.fillText('You’re out. Watching '+(board.get(watch)?.name||'another player'),16,H-24)}
   const bw=Math.min(420,W-32),bx=(W-bw)/2;
   g.fillStyle='#0e1630';g.fillRect(bx,16,bw,14);
-  g.fillStyle=time<6?'#ff4d4d':'#ffc94a';g.fillRect(bx,16,bw*time/MAX,14);
+  g.fillStyle=time<10?'#ff4d4d':'#ffc94a';g.fillRect(bx,16,bw*time/MAX,14);
   g.fillStyle='#fff4dc';g.font='bold 16px system-ui';
   g.textAlign='left';g.fillText(match?'Score '+(score-bad):'Collected '+score,bx,52);
   if(match){const l=Math.max(0,Math.ceil(LEN-elapsed));g.textAlign='center';g.fillText((l/60|0)+':'+String(l%60).padStart(2,'0'),bx+bw/2,52)}
